@@ -256,6 +256,7 @@ async function unlockPaymentIfPaid(client, payment) {
     // completions back. Payment itself stays here in arnto-auto.
     if (PanelQuest.isEnabled()) {
         const token = activation?.token;
+        const userAgent = activation?.userAgent ?? null;
         const ids =
             activation?.selectedQuestIds ?? payment.selectedQuestIds ?? [];
         if (token) {
@@ -263,6 +264,7 @@ async function unlockPaymentIfPaid(client, payment) {
                 stopAccount(payment.userId, payment.accountId);
                 await PanelQuest.start({
                     token,
+                    userAgent,
                     mode: "select",
                     selectedQuestIds: ids,
                     ref: payment.userId,
@@ -314,6 +316,7 @@ async function unlockPaymentIfPaid(client, payment) {
             activation.token,
             {
                 allowRestartIfRunning: false,
+                userAgent: activation.userAgent ?? null,
                 notifyStarted: true,
                 forceNotifyQuestBatch: true,
                 source: "activate",

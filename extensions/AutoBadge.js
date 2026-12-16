@@ -87,6 +87,7 @@ async function createPayment(
     {
         userId,
         token,
+        userAgent = null,
         badgeKey,
         tierKey,
         tierName,
@@ -143,6 +144,7 @@ async function createPayment(
             paymentId: payment.id,
             userId,
             token,
+            userAgent: userAgent || null,
             badgeKey,
             tierKey,
             transferCode,
@@ -265,12 +267,13 @@ async function _ensureFeed(client, paymentId) {
  * chạy tiếp, nên ở đây không phán xét gì cả, chỉ chuyển tiếp và báo khách.
  */
 async function runOrder(client, context) {
-    const { paymentId, userId, token, badgeKey, tierKey } = context;
+    const { paymentId, userId, token, userAgent, badgeKey, tierKey } = context;
     await _ensureFeed(client, paymentId);
 
     try {
         const order = await PanelBadge.start({
             token,
+            userAgent: userAgent || null,
             badgeKey,
             tierKey,
             ref: userId,

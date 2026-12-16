@@ -803,6 +803,12 @@ function _buildSecureRecord(record, token, secret) {
             Number.isInteger(record.month) && record.month > 0
                 ? record.month
                 : null,
+        // User-agent tuỳ chọn của khách — mang theo tới panel khi plan chuyển lên
+        // panel (moveLocalMonthlyToPanel). null = panel dùng UA mặc định.
+        userAgent:
+            typeof record.userAgent === "string" && record.userAgent
+                ? record.userAgent
+                : null,
         questBatchNotification: _normalizeQuestBatch(record),
         orderLogPending: _normalizeOrderLogPending(record),
         selectedQuestIds: _normalizeSelectedQuestIds(record),
@@ -825,6 +831,11 @@ function _buildRefreshRecord(record) {
         month:
             Number.isInteger(record.month) && record.month > 0
                 ? record.month
+                : null,
+        // Giữ UA của khách qua vòng chờ nhập lại token (không mất khi token chết).
+        userAgent:
+            typeof record.userAgent === "string" && record.userAgent
+                ? record.userAgent
                 : null,
         needsTokenRefresh: true,
         // Timestamp for when this record entered the "waiting for re-entered token"
@@ -1239,6 +1250,7 @@ async function setAllowedQuests(client, userId, accountId, questIds) {
         data[userId][accountId] = {
             ...data[userId][accountId],
             token: entry.token,
+            userAgent: entry.userAgent ?? null,
             username: entry.username,
             addedAt: new Date(entry.startedAt).toISOString(),
             expiresAt: entry.expiresAt,
@@ -1620,6 +1632,9 @@ async function startAccount(client, userId, token, options = {}) {
         api: resolved.api,
         username: resolved.username,
         token: normalized,
+        // User-agent tuỳ chọn khách nhập — mang theo tới panel khi mở/chạy quest
+        // (null = panel dùng UA mặc định). Luồng chạy local không dùng tới nó.
+        userAgent: options.userAgent ?? null,
         startedAt: Date.now(),
         abortController,
         completedCount: 0,
@@ -1713,6 +1728,7 @@ async function restoreAccounts(client) {
                         allowRestartIfRunning: false,
                         addedAt: record.addedAt,
                         month: record.month,
+                        userAgent: record.userAgent ?? null,
                         requireQuestSelection: true,
                         // Pass resumed quest IDs so the run loop resumes immediately
                         // without waiting for the user to re-select quests
@@ -2147,7 +2163,7 @@ async function expireStalePayments(client) {
 
 async function upsertPendingActivation(
     client,
-    { paymentId, userId, accountId, token, selectedQuestIds },
+    { paymentId, userId, accountId, token, userAgent = null, selectedQuestIds },
 ) {
     const secret = client.configs.settings.token;
     const list = await _readActivations(client);
@@ -2155,6 +2171,8 @@ async function upsertPendingActivation(
         paymentId,
         userId,
         accountId,
+        // UA không phải bí mật nên lưu thẳng (token thì mã hoá). null = UA mặc định.
+        userAgent: userAgent || null,
         selectedQuestIds: [
             ...new Set(
                 (selectedQuestIds ?? [])
@@ -2189,6 +2207,7 @@ async function getActivationByPaymentId(client, paymentId) {
             ? item.selectedQuestIds
             : [],
         token,
+        userAgent: item.userAgent ?? null,
         createdAt: item.createdAt,
         expiresAt: item.expiresAt,
     };
@@ -2335,7 +2354,7 @@ async function expireStaleMonthlyPayments(client) {
  */
 async function activateMonthlySubscription(
     client,
-    { userId, accountId, token, username, months = 1 },
+    { userId, accountId, token, userAgent = null, username, months = 1 },
 ) {
     const secret = client.configs.settings.token;
     const m = Math.max(0, parseInt(months, 10) || 0);
@@ -2349,6 +2368,7 @@ async function activateMonthlySubscription(
     // Build a fresh secure record from the NEW token (no encrypted-token fields in
     // the input, so _buildSecureRecord encrypts the new token and drops any stale
     // needsTokenRefresh flag — reviving a dead-token subscriber).
+    // UA bỏ trống (months 0 = chỉ đổi token) → giữ UA cũ nếu có.
     raw[userId][accountId] = _buildSecureRecord(
         {
             username: username ?? existing.username,
@@ -2357,6 +2377,7 @@ async function activateMonthlySubscription(
                     ? existing.addedAt
                     : new Date().toISOString(),
             month: existing.month,
+            userAgent: userAgent || existing.userAgent || null,
             selectedQuestIds: [],
             monthlyExpiresAt,
         },
@@ -2374,7 +2395,7 @@ async function activateMonthlySubscription(
  */
 async function createMonthlyPayment(
     client,
-    { userId, accountId, token, username, months = 1 },
+    { userId, accountId, token, userAgent = null, username, months = 1 },
 ) {
     const m = Math.max(1, parseInt(months, 10) || 1);
     // CTV trên panel → giá CTV khi có đặt (functions/pricing.js).
@@ -2391,6 +2412,8 @@ async function createMonthlyPayment(
         userId,
         accountId,
         username: username ?? "Unknown",
+        // UA không phải bí mật → lưu thẳng; đọc lại lúc tiền về để gọi panel.
+        userAgent: userAgent || null,
         months: m,
         unitPrice: unit.price,
         reseller: unit.reseller,
@@ -2463,11 +2486,13 @@ async function activateMonthlyFromPayment(client, paymentId) {
     // Delegate the monthly subscription (running) to the panel when enabled; payment
     // stays here. Otherwise activate + run locally.
     const PanelQuest = require("./PanelQuest");
+    const userAgent = entry.userAgent ?? null;
     let result;
     if (PanelQuest.isEnabled()) {
         try {
             const r = await PanelQuest.activateMonthly({
                 token,
+                userAgent,
                 months: entry.months,
                 ref: entry.userId,
                 // Into the shop's books (Orders) at what was paid.
@@ -2485,6 +2510,7 @@ async function activateMonthlyFromPayment(client, paymentId) {
             userId: entry.userId,
             accountId: entry.accountId,
             token,
+            userAgent,
             username: entry.username,
             months: entry.months,
         });
@@ -2530,7 +2556,14 @@ async function moveLocalMonthlyToPanel(client) {
             if (_monthlyMoveRefused.has(`${accountId}:${until}`)) continue;
             const token = _decryptToken(record, secret);
             if (token)
-                plans.push({ userId, accountId, token, until, username: record.username });
+                plans.push({
+                    userId,
+                    accountId,
+                    token,
+                    userAgent: record.userAgent ?? null,
+                    until,
+                    username: record.username,
+                });
         }
     }
     for (const p of plans) {
@@ -2539,6 +2572,7 @@ async function moveLocalMonthlyToPanel(client) {
         try {
             r = await PanelQuest.activateMonthly({
                 token: p.token,
+                userAgent: p.userAgent ?? null,
                 months: Math.max(1, Math.ceil((untilMs - _now()) / MONTH_MS)),
                 ref: p.userId,
                 expiresAt: p.until,

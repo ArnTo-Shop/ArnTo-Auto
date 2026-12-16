@@ -481,9 +481,11 @@ async function _handleSelectMenu(client, interaction) {
         if (PanelQuest.isEnabled()) {
             // Delegate execution to the panel (stop the idle local loop first).
             const token = runningEntry.token;
+            const userAgent = runningEntry.userAgent ?? null;
             stopAccount(interaction.user.id, accountId);
             await PanelQuest.start({
                 token,
+                userAgent,
                 mode: "select",
                 selectedQuestIds,
                 ref: interaction.user.id,
@@ -574,6 +576,7 @@ async function _handleSelectMenu(client, interaction) {
         userId: interaction.user.id,
         accountId,
         token: runningEntry.token,
+        userAgent: runningEntry.userAgent ?? null,
         selectedQuestIds,
     });
 
@@ -602,6 +605,7 @@ async function _handleModal(client, interaction) {
         const token = client.funcs.normalizeDiscordTokenInput(
             interaction.fields.getTextInputValue("token"),
         );
+        const userAgent = _readUserAgent(interaction);
         await interaction.deferReply({ ephemeral: true });
 
         const resolved = await resolveDiscordAccount(token);
@@ -618,13 +622,18 @@ async function _handleModal(client, interaction) {
         // Account already running → let the user pick MORE quests and add them to
         // the current run (paid quests are appended, not replaced) — no need to wait
         // for the earlier batch to finish before buying more.
-        if (getRunningMap(interaction.user.id).get(resolved.accountId)) {
+        const runningEntry = getRunningMap(interaction.user.id).get(resolved.accountId);
+        if (runningEntry) {
+            // Re-entering a UA updates the one carried to the panel when the new
+            // quests are unlocked.
+            if (userAgent != null) runningEntry.userAgent = userAgent;
             return _replyWithQuestSelection(client, interaction, resolved);
         }
 
         // Not running → start it (fresh entry, or resume a stored account).
         const result = await startAccount(client, interaction.user.id, token, {
             resolvedAccount: resolved,
+            userAgent,
             allowRestartIfRunning: false,
             notifyStarted: true,
             forceNotifyQuestBatch: true,
@@ -657,6 +666,7 @@ async function _handleModal(client, interaction) {
         const token = client.funcs.normalizeDiscordTokenInput(
             interaction.fields.getTextInputValue("token"),
         );
+        const userAgent = _readUserAgent(interaction);
         await interaction.deferReply({ ephemeral: true });
 
         const userId = interaction.user.id;
@@ -734,6 +744,7 @@ async function _handleModal(client, interaction) {
                 try {
                     await PanelQuest.activateMonthly({
                         token,
+                        userAgent,
                         months: 0,
                         ref: userId,
                     });
@@ -761,6 +772,7 @@ async function _handleModal(client, interaction) {
                 userId,
                 accountId,
                 token,
+                userAgent,
                 username: resolved.username,
                 months: 0,
             }).catch(() => {});
@@ -788,6 +800,7 @@ async function _handleModal(client, interaction) {
             try {
                 await PanelQuest.start({
                     token,
+                    userAgent,
                     mode: acc.mode === "select" ? "select" : "all",
                     selectedQuestIds: acc.selectedQuestIds ?? [],
                     ref: userId,
@@ -839,6 +852,7 @@ async function _handleModal(client, interaction) {
 
         const result = await startAccount(client, userId, token, {
             resolvedAccount: resolved,
+            userAgent,
             allowRestartIfRunning: false,
             addedAt: refreshRecord.addedAt,
             month: refreshRecord.month,
@@ -910,6 +924,7 @@ async function _handleMonthlyModal(client, interaction) {
     const token = client.funcs.normalizeDiscordTokenInput(
         interaction.fields.getTextInputValue("token"),
     );
+    const userAgent = _readUserAgent(interaction);
     await interaction.deferReply({ ephemeral: true });
 
     const resolved = await resolveDiscordAccount(token);
@@ -944,9 +959,12 @@ async function _handleMonthlyModal(client, interaction) {
         );
         // Already subscribed on the panel → just refresh the token (free, keep expiry).
         if (activePanel) {
-            await PanelQuest.activateMonthly({ token, months: 0, ref: userId }).catch(
-                () => {},
-            );
+            await PanelQuest.activateMonthly({
+                token,
+                userAgent,
+                months: 0,
+                ref: userId,
+            }).catch(() => {});
             return interaction.editReply({
                 embeds: [
                     client.embed(
@@ -965,6 +983,7 @@ async function _handleMonthlyModal(client, interaction) {
             try {
                 const r = await PanelQuest.activateMonthly({
                     token,
+                    userAgent,
                     months: 1,
                     ref: userId,
                 });
@@ -1003,6 +1022,7 @@ async function _handleMonthlyModal(client, interaction) {
             userId,
             accountId,
             token,
+            userAgent,
             username: resolved.username,
             months: 0,
         });
@@ -1030,6 +1050,7 @@ async function _handleMonthlyModal(client, interaction) {
             userId,
             accountId,
             token,
+            userAgent,
             username: resolved.username,
             months: 1,
         });
@@ -1081,6 +1102,7 @@ async function _handleMonthlyModal(client, interaction) {
         userId,
         accountId,
         token,
+        userAgent,
         username: resolved.username,
         months: 1,
     });
@@ -1111,7 +1133,30 @@ function _buildTokenModal(customId, title) {
                     .setStyle(TextInputStyle.Paragraph)
                     .setRequired(true),
             ),
+            // User-agent tuỳ chọn: khách dán UA thật của client đang đăng nhập acc
+            // đó → panel gọi Discord bằng chính UA ấy nên token khó bị xoá hơn. Bỏ
+            // trống → panel dùng UA mặc định như trước.
+            new ActionRowBuilder().addComponents(
+                new TextInputBuilder()
+                    .setCustomId("userAgent")
+                    .setLabel("User-agent (không bắt buộc)")
+                    .setPlaceholder("Dán user-agent của bạn (để trống nếu không có)")
+                    .setStyle(TextInputStyle.Paragraph)
+                    .setRequired(false),
+            ),
         );
+}
+
+// Đọc user-agent từ modal (field có thể không tồn tại ở modal bản cũ). Trả null
+// khi để trống → panel dùng UA mặc định.
+function _readUserAgent(interaction) {
+    let raw = "";
+    try {
+        raw = interaction.fields.getTextInputValue("userAgent") || "";
+    } catch {
+        raw = "";
+    }
+    return raw.trim() || null;
 }
 
 async function _replyWithQuestSelection(client, interaction, result) {

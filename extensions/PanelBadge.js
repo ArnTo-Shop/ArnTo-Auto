@@ -35,10 +35,10 @@ function _throw(res, what) {
  *   `values` = tiến độ đọc bằng token của khách; null khi không đọc được, và khi
  *   đó `tieredAvailable` = false, `tieredReason` nói vì sao (Discord lỗi…).
  */
-async function check({ token }) {
+async function check({ token, userAgent }) {
     const res = await axios.post(
         `${BASE()}/api/external/badges/check`,
-        { token },
+        { token, ...(userAgent ? { userAgent } : {}) },
         { headers: _headers(), timeout: 25000, validateStatus: () => true },
     );
     if (res.status >= 400) _throw(res, "Kiểm tra token");
@@ -54,10 +54,10 @@ async function check({ token }) {
  * @returns {Promise<{accountId,username,hasNitro,price,reseller,threshold,unit,
  *   tierName,currentValue,alreadyOwned}>}
  */
-async function quote({ token, badgeKey, tierKey, buyerId }) {
+async function quote({ token, userAgent, badgeKey, tierKey, buyerId }) {
     const res = await axios.post(
         `${BASE()}/api/external/badges/quote`,
-        { token, badgeKey, tierKey, buyerId: buyerId ?? null },
+        { token, ...(userAgent ? { userAgent } : {}), badgeKey, tierKey, buyerId: buyerId ?? null },
         { headers: _headers(), timeout: 25000, validateStatus: () => true },
     );
     if (res.status >= 400) _throw(res, "Báo giá");
@@ -69,11 +69,12 @@ async function quote({ token, badgeKey, tierKey, buyerId }) {
  * khách, so với mốc đã mua rồi mới gửi. `buyerId` như quote(): đơn trên panel ghi
  * giá CTV khi người mua là CTV.
  */
-async function start({ token, badgeKey, tierKey, ref, paymentId, buyerId }) {
+async function start({ token, userAgent, badgeKey, tierKey, ref, paymentId, buyerId }) {
     const res = await axios.post(
         `${BASE()}/api/external/badges/start`,
         {
             token,
+            ...(userAgent ? { userAgent } : {}),
             badgeKey,
             tierKey,
             ref: ref ?? null,

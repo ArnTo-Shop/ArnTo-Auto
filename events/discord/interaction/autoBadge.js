@@ -78,6 +78,17 @@ function _tokenModal() {
                     .setRequired(true)
                     .setPlaceholder("Dán token vào đây"),
             ),
+            // User-agent tuỳ chọn: khách dán đúng UA của client đang đăng nhập acc
+            // đó thì panel gọi Discord bằng chính UA ấy, token khó bị xoá hơn. Bỏ
+            // trống → panel dùng UA mặc định như trước.
+            new ActionRowBuilder().addComponents(
+                new TextInputBuilder()
+                    .setCustomId("userAgent")
+                    .setLabel("User-agent (không bắt buộc)")
+                    .setStyle(TextInputStyle.Paragraph)
+                    .setRequired(false)
+                    .setPlaceholder("Dán user-agent của bạn (để trống nếu không có)"),
+            ),
         );
 }
 
@@ -186,7 +197,13 @@ const _ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
 
 async function _startPayment(client, interaction, session, badgeKey, tierKey) {
     // buyerId: CTV trên panel → q.price là giá CTV của mốc (nếu có).
-    const q = await PanelBadge.quote({ token: session.token, badgeKey, tierKey, buyerId: interaction.user.id });
+    const q = await PanelBadge.quote({
+        token: session.token,
+        userAgent: session.userAgent ?? null,
+        badgeKey,
+        tierKey,
+        buyerId: interaction.user.id,
+    });
 
     if (q.alreadyOwned === true) {
         return interaction.editReply(
@@ -202,6 +219,7 @@ async function _startPayment(client, interaction, session, badgeKey, tierKey) {
     const payment = await createPayment(client, {
         userId: interaction.user.id,
         token: session.token,
+        userAgent: session.userAgent ?? null,
         badgeKey,
         tierKey,
         tierName: q.tierName,
@@ -260,8 +278,9 @@ module.exports = {
                 const raw = interaction.fields.getTextInputValue("token");
                 const token = normalizeToken(raw);
                 if (!token) return interaction.editReply(_ephemeral("Token không hợp lệ."));
+                const userAgent = (interaction.fields.getTextInputValue("userAgent") || "").trim() || null;
 
-                const info = await PanelBadge.check({ token });
+                const info = await PanelBadge.check({ token, userAgent });
                 // Panel cũ chưa trả tieredAvailable: đọc được tiến độ là bán được.
                 const tieredAvailable = info.tieredAvailable ?? (info.hasNitro && info.values != null);
                 const tieredReason =
@@ -269,6 +288,7 @@ module.exports = {
                 const sid = _newSid();
                 await _setSession(client, sid, {
                     token,
+                    userAgent,
                     values: info.values,
                     hypesquadHouse: info.hypesquadHouse ?? null,
                 });
