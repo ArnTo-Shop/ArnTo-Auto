@@ -774,6 +774,40 @@ function _normalizeMonthlyExpiresAt(record) {
     return Number.isFinite(t) ? v : null;
 }
 
+// Payments made for a monthly plan while it ran HERE because the panel refused it at
+// payment time (panel down, or Discord refused the token there): { id, price,
+// reseller, months, paidAt }. moveLocalMonthlyToPanel sends them with the plan so the
+// panel puts them in the shop's books (Orders) — a plan moved without them never got
+// there (2026-12-19: two paid plans missing from Orders). Only on the STORED record,
+// never in loadAccounts' in-memory copy: saveAccounts takes them from storage, so a
+// stale in-memory list can never overwrite one added since.
+function _normalizePanelOrders(record) {
+    const raw = record?.panelOrders;
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const o of raw) {
+        if (!o || typeof o.id !== "string" || !o.id || seen.has(o.id)) continue;
+        if (!(Number(o.price) > 0)) continue;
+        seen.add(o.id);
+        out.push({
+            id: o.id,
+            price: Number(o.price),
+            reseller: o.reseller === true,
+            months: Number.isInteger(o.months) && o.months > 0 ? o.months : 1,
+            paidAt:
+                typeof o.paidAt === "string" && Number.isFinite(new Date(o.paidAt).getTime())
+                    ? o.paidAt
+                    : new Date().toISOString(),
+        });
+    }
+    return out;
+}
+function _panelOrdersField(record) {
+    const list = _normalizePanelOrders(record);
+    return list.length ? { panelOrders: list } : {};
+}
+
 function _buildSecureRecord(record, token, secret) {
     const secureToken =
         _hasEncryptedToken(record) && !record.token
@@ -813,6 +847,7 @@ function _buildSecureRecord(record, token, secret) {
         orderLogPending: _normalizeOrderLogPending(record),
         selectedQuestIds: _normalizeSelectedQuestIds(record),
         monthlyExpiresAt: _normalizeMonthlyExpiresAt(record),
+        ..._panelOrdersField(record),
     };
 }
 
@@ -849,6 +884,7 @@ function _buildRefreshRecord(record) {
         orderLogPending: _normalizeOrderLogPending(record),
         selectedQuestIds: _normalizeSelectedQuestIds(record),
         monthlyExpiresAt: _normalizeMonthlyExpiresAt(record),
+        ..._panelOrdersField(record),
     };
 }
 
@@ -958,7 +994,12 @@ async function saveAccounts(client, data) {
             if (!token) continue;
             if (!persistent[userId]) persistent[userId] = {};
             persistent[userId][accountId] = _buildSecureRecord(
-                record,
+                // In-memory records carry no panelOrders (_normalizePanelOrders):
+                // keep what is stored, or saving any account would drop them.
+                {
+                    ...record,
+                    panelOrders: rawData[userId]?.[accountId]?.panelOrders,
+                },
                 token,
                 secret,
             );
@@ -2351,10 +2392,12 @@ async function expireStaleMonthlyPayments(client) {
  * record with an encrypted token and an extended monthlyExpiresAt. Reads RAW so
  * an existing sub (even one on a dead-token record) is extended, not reset.
  * months = 0 just refreshes the token while keeping the current expiry.
+ * order = a payment the panel has not booked yet (activateMonthlyFromPayment's local
+ * fallback): kept with the plan, booked when it moves (moveLocalMonthlyToPanel).
  */
 async function activateMonthlySubscription(
     client,
-    { userId, accountId, token, userAgent = null, username, months = 1 },
+    { userId, accountId, token, userAgent = null, username, months = 1, order = null },
 ) {
     const secret = client.configs.settings.token;
     const m = Math.max(0, parseInt(months, 10) || 0);
@@ -2380,6 +2423,10 @@ async function activateMonthlySubscription(
             userAgent: userAgent || existing.userAgent || null,
             selectedQuestIds: [],
             monthlyExpiresAt,
+            panelOrders: [
+                ..._normalizePanelOrders(existing),
+                ...(order ? [order] : []),
+            ],
         },
         token,
         secret,
@@ -2513,6 +2560,18 @@ async function activateMonthlyFromPayment(client, paymentId) {
             userAgent,
             username: entry.username,
             months: entry.months,
+            // Paid but not in the shop's books yet: the panel books it when the plan
+            // moves there (moveLocalMonthlyToPanel), at this price and date.
+            order:
+                Number(entry.amount) > 0
+                    ? {
+                          id: entry.paymentId,
+                          price: Number(entry.amount),
+                          reseller: entry.reseller === true,
+                          months: entry.months,
+                          paidAt: new Date(_now()).toISOString(),
+                      }
+                    : null,
         });
     }
     await cancelMonthlyPayment(client, paymentId);
@@ -2563,6 +2622,7 @@ async function moveLocalMonthlyToPanel(client) {
                     userAgent: record.userAgent ?? null,
                     until,
                     username: record.username,
+                    orders: _normalizePanelOrders(record),
                 });
         }
     }
@@ -2576,6 +2636,7 @@ async function moveLocalMonthlyToPanel(client) {
                 months: Math.max(1, Math.ceil((untilMs - _now()) / MONTH_MS)),
                 ref: p.userId,
                 expiresAt: p.until,
+                orders: p.orders,
             });
         } catch (e) {
             out.failed++;
@@ -2593,7 +2654,19 @@ async function moveLocalMonthlyToPanel(client) {
             );
             continue;
         }
-        await _dropMovedMonthly(client, p.userId, p.accountId, p.until);
+        // The time is on the panel now: the plan goes from here even if the books
+        // missed a payment (sending it again would add the time a second time).
+        if (p.orders.length && r.ordersBooked !== p.orders.length)
+            console.warn(
+                `[PanelQuest] monthly ${p.accountId}: the panel booked ${r.ordersBooked ?? "none"} of ${p.orders.length} paid order(s) (${p.orders.map((o) => o.id).join(", ")}) — Orders is missing the rest`,
+            );
+        await _dropMovedMonthly(
+            client,
+            p.userId,
+            p.accountId,
+            p.until,
+            p.orders.map((o) => o.id),
+        );
         out.moved++;
         console.log(
             `[PanelQuest] monthly ${p.username ?? "?"} (${p.accountId}) moved to the panel, until ${r.monthlyExpiresAt}`,
@@ -2603,8 +2676,9 @@ async function moveLocalMonthlyToPanel(client) {
 }
 
 /** Remove a plan the panel now runs. Re-read first: if it was extended here while the
- *  panel call was in flight, only that extra time stays, for the next move. */
-async function _dropMovedMonthly(client, userId, accountId, movedUntil) {
+ *  panel call was in flight, only that extra time stays, for the next move — with the
+ *  payments that came in meanwhile; the ones sent (sentOrderIds) are booked. */
+async function _dropMovedMonthly(client, userId, accountId, movedUntil, sentOrderIds = []) {
     const raw = await _readAccounts(client);
     const record = raw[userId]?.[accountId];
     if (!record) return;
@@ -2613,6 +2687,11 @@ async function _dropMovedMonthly(client, userId, accountId, movedUntil) {
         new Date(movedUntil).getTime();
     if (extra > 0) {
         record.monthlyExpiresAt = new Date(_now() + extra).toISOString();
+        const left = _normalizePanelOrders(record).filter(
+            (o) => !sentOrderIds.includes(o.id),
+        );
+        if (left.length) record.panelOrders = left;
+        else delete record.panelOrders;
     } else {
         delete raw[userId][accountId];
         if (Object.keys(raw[userId]).length === 0) delete raw[userId];

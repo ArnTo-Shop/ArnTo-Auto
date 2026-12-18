@@ -59,11 +59,23 @@ async function start({ token, userAgent, mode = "select", selectedQuestIds = [],
 
 /** expiresAt = moving a plan in that ran here: the panel adds the time left until
  *  then instead of `months` (an older panel ignores it and uses months). `order` as in
- *  start() — only for a purchase, never with expiresAt (the move is not one). */
-async function activateMonthly({ token, userAgent, months = 1, ref, expiresAt, order }) {
+ *  start() — only for a purchase, never with expiresAt (the move is not one).
+ *  `orders` = with the move: the payments made while the plan ran here
+ *  ({ id, price, reseller, months, paidAt }), which the panel books in the shop's
+ *  Orders; the answer's `ordersBooked` says how many it holds (an older panel ignores
+ *  them and answers none). */
+async function activateMonthly({ token, userAgent, months = 1, ref, expiresAt, order, orders }) {
     const res = await axios.post(
         `${BASE()}/api/external/quests/monthly`,
-        { token, ...(userAgent ? { userAgent } : {}), months, ref: ref ?? null, ...(expiresAt ? { expiresAt } : {}), ...(order ? { order } : {}) },
+        {
+            token,
+            ...(userAgent ? { userAgent } : {}),
+            months,
+            ref: ref ?? null,
+            ...(expiresAt ? { expiresAt } : {}),
+            ...(order ? { order } : {}),
+            ...(orders?.length ? { orders } : {}),
+        },
         { headers: _headers(), timeout: 20000, validateStatus: () => true },
     );
     if (res.status >= 400) {
